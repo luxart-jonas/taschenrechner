@@ -276,7 +276,7 @@ style="width:100%;max-width:280px;background:rgba(0,0,0,0.2);border:1px solid rg
 <div id="users-modal" style="display:none;position:fixed;inset:0;z-index:9998;background:rgba(0,0,0,0.8);align-items:flex-end">
 <div style="background:#2c2c2e;width:100%;border-radius:24px 24px 0 0;padding:20px;max-width:480px;margin:0 auto;max-height:80vh;overflow-y:auto">
 <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px">
-<div style="color:#f5f5f7;font-size:17px;font-weight:600">👤 Benutzer</div>
+<div style="color:#f5f5f7;font-size:17px;font-weight:600">👤 Mein Konto</div>
 <button onclick="closeUsersPanel()" style="background:#3a3a3c;border:none;border-radius:8px;padding:8px 14px;color:#f5f5f7;font-size:14px;cursor:pointer">✕</button>
 </div>
 <div id="users-list"><div class="empty-state">Lade…</div></div>
@@ -1348,43 +1348,44 @@ function closeUsersPanel() {
 document.getElementById('users-modal').style.display = 'none';
 }
 
+// Zeigt nur das eigene Konto: der Server gibt keine anderen Benutzer mehr
+// heraus und erlaubt users.delete nur für den angemeldeten Benutzer selbst.
 async function loadUsers() {
 const list = document.getElementById('users-list');
 list.innerHTML = '<div class="empty-state"><span class="spinner"></span>Lade…</div>';
 try {
-const {users:allNames, counts} = await api('users.list');
-
-if (!allNames.length) { list.innerHTML='<div class="empty-state">Keine Benutzer gefunden</div>'; return; }
+const {counts} = await api('users.list');
+const name = getUsername();
+const own = counts?.[name] || {};
 
 list.innerHTML = '';
-for (const name of allNames) {
-const pwCount = counts[name]?.pw || 0;
-const docCount = counts[name]?.docs || 0;
-const folderCount = counts[name]?.folders || 0;
-const isCurrent = name === getUsername();
-
 const card = document.createElement('div');
-card.style.cssText = 'background:#1c1c1e;border-radius:12px;padding:14px 16px;margin-bottom:8px;border:1px solid '+(isCurrent?'#ff9f0a':'#2c2c2e')+';display:flex;align-items:center;gap:12px';
+card.style.cssText = 'background:#1c1c1e;border-radius:12px;padding:14px 16px;margin-bottom:8px;border:1px solid #ff9f0a;display:flex;align-items:center;gap:12px';
 card.innerHTML = `
 <div style="flex:1">
-<div style="color:#f5f5f7;font-size:16px;font-weight:600">${escHtml(name)} ${isCurrent?'<span style="color:#ff9f0a;font-size:12px">(aktiv)</span>':''}</div>
-<div style="color:#6e6e73;font-size:12px;margin-top:2px">${folderCount} Ordner · ${pwCount} Passwörter · ${docCount} Dokumente</div>
+<div style="color:#f5f5f7;font-size:16px;font-weight:600">${escHtml(name)}</div>
+<div style="color:#6e6e73;font-size:12px;margin-top:2px">${own.folders||0} Ordner · ${own.pw||0} Passwörter · ${own.docs||0} Dokumente</div>
 </div>
-${isCurrent ? `<button class="icon-btn" onclick="changeVaultCode()" title="Code ändern">🔑</button>` : ''}
-${!isCurrent ? `<button class="icon-btn danger" onclick="deleteUser('${escHtml(name)}')" title="Löschen">🗑</button>` : ''}
+<button class="icon-btn" onclick="changeVaultCode()" title="Code ändern">🔑</button>
+<button class="icon-btn danger" onclick="deleteOwnAccount()" title="Konto löschen">🗑</button>
 `;
 list.appendChild(card);
-}
 } catch(e) { list.innerHTML='<div class="empty-state">Fehler: '+escHtml(e.message)+'</div>'; }
 }
 
-async function deleteUser(name) {
-if (!confirm(`Benutzer "${name}" und ALLE Daten löschen?`)) return;
+async function deleteOwnAccount() {
+const name = getUsername();
+const typed = window.prompt(`Dein Konto "${name}" und ALLE Ordner, Passwörter und Dokumente werden endgültig gelöscht.\n\nZum Bestätigen den Benutzernamen eingeben:`);
+if (typed === null) return;
+if (typed.trim() !== name) { showToast('❌ Name stimmt nicht überein — nichts gelöscht'); return; }
 try {
 await api('users.delete', {target:name});
-showToast(`🗑 Benutzer "${name}" gelöscht`);
-loadUsers();
-} catch(e) { showToast('❌ '+e.message); }
+} catch(e) { showToast('❌ '+e.message); return; }
+localStorage.removeItem(USERNAME_KEY);
+localStorage.removeItem(FP_KEY);
+closeUsersPanel();
+lockVault();
+showToast(`🗑 Konto "${name}" gelöscht`);
 }
 
 // ══════════════════════════════════════
