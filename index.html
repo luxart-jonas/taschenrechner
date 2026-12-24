@@ -409,9 +409,15 @@ const keyMaterial = await crypto.subtle.importKey('raw', new TextEncoder().encod
 const salt = new Uint8Array([...b64ToBytes(saltB64), ...new TextEncoder().encode('tresor-enc-v1')]);
 return crypto.subtle.deriveKey({name:'PBKDF2', salt, iterations:KDF_ITER, hash:'SHA-256'}, keyMaterial, {name:'AES-GCM', length:256}, false, ['encrypt','decrypt']);
 }
+// Die Ableitung ist absichtlich teuer (Schutz gegen Durchprobieren), muss aber
+// nur einmal pro Entsperrung laufen, nicht für jeden Eintrag. Der Schlüssel ist
+// nicht auslesbar, liegt nur im Arbeitsspeicher und wird beim Sperren verworfen.
+let keyCache = null;
 async function deriveKey(code) {
 if (!currentSalt) throw new Error('Kein Salt geladen — bitte neu entsperren.');
-return deriveKeyWithSalt(code, currentSalt);
+if (!keyCache || keyCache.code!==code || keyCache.salt!==currentSalt)
+keyCache = { code, salt:currentSalt, key:deriveKeyWithSalt(code, currentSalt) };
+return keyCache.key;
 }
 async function encryptWithKey(text, key) {
 const iv=crypto.getRandomValues(new Uint8Array(12));
@@ -767,7 +773,7 @@ switchTab('folders');
 loadFolders();
 }
 function lockVault() {
-vaultCode=null; currentAuthToken=null; currentSalt=null; currentFolderId=null;
+vaultCode=null; currentAuthToken=null; currentSalt=null; currentFolderId=null; keyCache=null; searchSeq++;
 document.getElementById('vault').classList.remove('open');
 calcRaw=''; updateDisplay();
 }
@@ -1293,20 +1299,24 @@ if (table==='passwords') loadPasswords(); else loadDocs();
 // ══════════════════════════════════════
 // GLOBAL SEARCH
 // ══════════════════════════════════════
+let searchSeq=0;
 async function globalSearch(query) {
+const seq=++searchSeq; // nur die neueste Eingabe darf Ergebnisse anzeigen
 const q=query.toLowerCase().trim();
 const container=document.getElementById('global-results');
 if (!q) { container.innerHTML='<div class="empty-state">Suchbegriff eingeben…</div>'; return; }
 
 container.innerHTML='<div class="empty-state"><span class="spinner"></span>Suche…</div>';
+await new Promise(res=>setTimeout(res,200)); // kurz warten, bis fertig getippt ist
+if (seq!==searchSeq) return;
 try {
 // load all passwords and docs across all folders
-const pwRows=(await api('passwords.listAll')).rows;
-const docRows=(await api('docs.listAll')).rows;
+const [pwRows, docRows]=(await Promise.all([api('passwords.listAll'), api('docs.listAll')])).map(x=>x.rows);
 
 const pwAll=[], docAll=[];
 for (const r of pwRows) { try { const o=JSON.parse(await decryptAny(r.data,vaultCode)); pwAll.push({id:r.id,folder_id:r.folder_id,...o}); } catch {} }
 for (const r of docRows) { try { const o=JSON.parse(await decryptAny(r.data,vaultCode)); docAll.push({id:r.id,folder_id:r.folder_id,...o}); } catch {} }
+if (seq!==searchSeq) return;
 
 const pwMatches=pwAll.filter(d=>d.name.toLowerCase().includes(q)||(d.user&&d.user.toLowerCase().includes(q)));
 const docMatches=docAll.filter(d=>d.name.toLowerCase().includes(q)||(d.desc&&d.desc.toLowerCase().includes(q)));
@@ -1347,7 +1357,7 @@ card.innerHTML=`
 container.appendChild(card);
 }
 }
-} catch(e) { container.innerHTML='<div class="empty-state">Fehler: '+escHtml(e.message)+'</div>'; }
+} catch(e) { if (seq===searchSeq) container.innerHTML='<div class="empty-state">Fehler: '+escHtml(e.message)+'</div>'; }
 }
 
 function highlight(text,q) {
