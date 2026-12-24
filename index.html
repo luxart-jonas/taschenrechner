@@ -123,8 +123,8 @@ textarea.field-input { resize:vertical; min-height:80px; font-family:inherit; }
 
 <!-- SETUP BANNER -->
 <div id="setup-banner" style="display:none;position:fixed;top:0;left:0;right:0;z-index:200;background:#ff9f0a;padding:14px 20px;flex-direction:column;align-items:center;gap:8px">
-<div style="color:#fff;font-size:15px;font-weight:600">⚙️ Tresor einrichten</div>
-<input id="setup-username" placeholder="Benutzername wählen…" autocomplete="off" autocorrect="off" autocapitalize="off"
+<div style="color:#fff;font-size:15px;font-weight:600">⚙️ Anmelden / Tresor einrichten</div>
+<input id="setup-username" placeholder="Benutzername…" autocomplete="off" autocorrect="off" autocapitalize="off"
 style="width:100%;max-width:280px;background:rgba(0,0,0,0.2);border:1px solid rgba(255,255,255,0.3);border-radius:8px;padding:8px 12px;color:#fff;font-size:15px;outline:none;text-align:center">
 <div style="color:rgba(255,255,255,0.9);font-size:13px">Dann Code im Rechner eingeben &amp; = drücken</div>
 <div style="display:flex;gap:8px;align-items:center">
@@ -467,7 +467,7 @@ document.getElementById('setup-status').textContent='';
 const existing=getUsername();
 const inp=document.getElementById('setup-username');
 inp.value=existing==='default'?'':existing;
-inp.placeholder=existing==='default'?'Benutzername wählen…':'Benutzername ändern…';
+inp.placeholder=existing==='default'?'Benutzername…':'Benutzername ändern…';
 document.getElementById('setup-banner').style.display='flex';
 document.getElementById('calculator').style.marginTop='200px';
 setTimeout(()=>inp.focus(),100);
@@ -477,10 +477,38 @@ document.getElementById('setup-banner').style.display='none';
 document.getElementById('calculator').style.marginTop='';
 calcRaw=''; updateDisplay();
 }
+async function findExistingUsername(name) {
+const lower=name.toLowerCase();
+for (const n of new Set([name, lower[0].toUpperCase()+lower.slice(1), lower])) {
+try { await apiCall({ action:'getSalt', username:n }); return n; }
+catch(e) { if (e.code!=='not_found') throw e; }
+}
+return null;
+}
+function unlockErrorText(e) {
+if (e.code==='invalid_pin') return '❌ Falscher Code. Das Konto ist jetzt kurz gesperrt, bitte ein paar Minuten warten.';
+if (e.code==='locked') return '🔒 Zu viele Fehlversuche, bitte '+(e.retryAfterSeconds?'noch '+Math.ceil(e.retryAfterSeconds/60)+' Min. ':'kurz ')+'warten.';
+return '❌ '+e.message;
+}
 async function registerVaultCode(raw) {
 const username=document.getElementById('setup-username').value.trim();
 if (!username) { document.getElementById('setup-status').textContent='❌ Bitte Benutzername eingeben!'; return; }
 if (raw===ADMIN_RAW) { document.getElementById('setup-status').textContent='❌ Dieser Code ist reserviert.'; return; }
+// Gibt es das Konto schon (z.B. neues Gerät oder gelöschter Browser-Speicher),
+// wird hier angemeldet statt neu angelegt. Benutzernamen sind auf dem Server
+// abhängig von Groß-/Kleinschreibung, darum auch "jonas" → "Jonas" probieren,
+// sonst entstünde versehentlich ein zweiter, leerer Tresor.
+const status=document.getElementById('setup-status');
+status.textContent='⏳ Bitte warten…';
+try {
+const existing=await findExistingUsername(username);
+if (existing) {
+const err=await tryUnlock(raw, existing);
+if (err) status.textContent=unlockErrorText(err);
+else closeSetup();
+return;
+}
+} catch(e) { status.textContent='❌ Keine Verbindung zum Server: '+e.message; return; }
 try {
 const saltB64 = bytesToB64(crypto.getRandomValues(new Uint8Array(16)));
 const authToken = await deriveAuthToken(raw, saltB64);
@@ -502,9 +530,10 @@ setTimeout(()=>{ closeSetup(); vaultCode=raw; openVault(); }, 800);
 // ══════════════════════════════════════
 let vaultCode=null, currentFolderId=null, currentFolderName='';
 
-async function tryUnlock(raw) {
+// Gibt null bei Erfolg zurück, sonst den Fehler. Der Benutzername wird erst
+// nach erfolgreicher Anmeldung auf dem Gerät gemerkt.
+async function tryUnlock(raw, username=getUsername()) {
 const calc=document.getElementById('calculator');
-const username=getUsername();
 try {
 const salted = await apiCall({ action:'getSalt', username });
 currentSalt = salted.salt;
@@ -515,6 +544,10 @@ await apiCall({ action:'login', username, authToken });
 // Konto von vor dem Sicherheits-Update (Nov 2026): einmalig mit
 // dem alten Code verifizieren, dann auf das neue Schema heben.
 await apiCall({ action:'migrate', username, pin:raw, authToken });
+}
+if (username!==getUsername()) {
+localStorage.setItem(USERNAME_KEY, username);
+localStorage.removeItem(FP_KEY); // gehörte zum vorherigen Benutzer
 }
 vaultCode=raw; currentAuthToken=authToken;
 calc.classList.add('flash-ok');
@@ -532,10 +565,12 @@ setTimeout(()=>openVault(),300);
 // einer vorherigen abgebrochenen Sitzung (z.B. Tab geschlossen,
 // während große Dateien noch hochgeladen wurden) automatisch nach.
 migrateReencryptAll(raw);
+return null;
 } catch(e) {
 calc.classList.add('flash-err'); setTimeout(()=>calc.classList.remove('flash-err'),400);
-if (e.code==='not_found') showToast('Erst ⚙️ 1+1= eingeben, um den Code einzurichten');
-else if (e.code==='locked') showToast('🔒 Zu viele Fehlversuche — kurz warten');
+if (e.code==='not_found') showToast('Dieses Gerät kennt dich noch nicht: 1+1= eingeben, dann Benutzername + Code');
+else if (e.code==='locked') showToast(unlockErrorText(e));
+return e;
 }
 }
 
@@ -779,7 +814,7 @@ body: JSON.stringify(body)
 });
 let parsed;
 try { parsed = await res.json(); } catch { parsed = { ok:false, error:'bad_response' }; }
-if (!parsed.ok) { const err = new Error(parsed.error || ('HTTP '+res.status)); err.code = parsed.error; throw err; }
+if (!parsed.ok) { const err = new Error(parsed.error || ('HTTP '+res.status)); err.code = parsed.error; err.retryAfterSeconds = parsed.retryAfterSeconds; throw err; }
 return parsed;
 }
 function api(action, payload={}) { return apiCall({ action, username:getUsername(), authToken:currentAuthToken, ...payload }); }
