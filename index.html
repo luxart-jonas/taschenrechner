@@ -1406,20 +1406,10 @@ card.innerHTML = `
 <div style="color:#6e6e73;font-size:12px;margin-top:2px">${folderCount} Ordner · ${pwCount} Passwörter · ${docCount} Dokumente</div>
 </div>
 ${isCurrent ? `<button class="icon-btn" onclick="changeVaultCode()" title="Code ändern">🔑</button>` : ''}
-${!isCurrent ? `<button class="icon-btn danger" onclick="deleteUser('${escHtml(name)}')" title="Löschen">🗑</button>` : ''}
 `;
 list.appendChild(card);
 }
 } catch(e) { list.innerHTML='<div class="empty-state">Fehler: '+escHtml(e.message)+'</div>'; }
-}
-
-async function deleteUser(name) {
-if (!confirm(`Benutzer "${name}" und ALLE Daten löschen?`)) return;
-try {
-await api('users.delete', {target:name});
-showToast(`🗑 Benutzer "${name}" gelöscht`);
-loadUsers();
-} catch(e) { showToast('❌ '+e.message); }
 }
 
 // ══════════════════════════════════════
